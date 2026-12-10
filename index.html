@@ -1,0 +1,848 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lanchonete - Pedidos</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f4f4f1;color:#222}
+header{background:#1f2937;color:#fff;padding:10px 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header h1{font-size:17px;margin:0 12px 0 0}
+nav button{background:#374151;color:#fff;border:0;padding:8px 14px;border-radius:6px;cursor:pointer}
+nav button.on{background:#f59e0b;color:#111}
+main{padding:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.card{background:#fff;border-radius:8px;padding:10px;box-shadow:0 1px 2px #0002;position:relative}
+.mesa{cursor:pointer;text-align:center;min-height:90px}
+.mesa.ocupada{background:#fde68a}
+.mesa.livre{background:#d1fae5}
+button.b{background:#2563eb;color:#fff;border:0;padding:7px 11px;border-radius:6px;cursor:pointer;margin:2px}
+button.r{background:#dc2626}
+button.g{background:#16a34a}
+button.s{background:#6b7280}
+button.az{background:#3b82f6}
+input,select,textarea{padding:7px;border:1px solid #ccc;border-radius:6px;margin:2px;font:inherit}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+@media(max-width:800px){.cols{grid-template-columns:1fr}}
+.tag{font-size:12px;padding:2px 6px;border-radius:4px;color:#111}
+/* cores de status: lançado cinza, em preparo amarelo, pronto verde, servido azul */
+.st-lancado{border-left:6px solid #9ca3af;background:#f3f4f6}
+.st-preparo{border-left:6px solid #facc15;background:#fefce8}
+.st-pronto{border-left:6px solid #22c55e;background:#f0fdf4}
+.st-servido{border-left:6px solid #3b82f6;background:#eff6ff}
+.tag-lancado{background:#d1d5db}
+.tag-preparo{background:#fde047}
+.tag-pronto{background:#86efac}
+.tag-servido{background:#93c5fd}
+.prio{outline:2px solid #dc2626}
+.comanda{background:#fff;border:1px solid #d1d5db;border-radius:8px;padding:8px;margin:10px 0}
+.comanda .cab{background:#1f2937;color:#fff;padding:6px 8px;border-radius:6px;margin-bottom:6px;font-size:14px}
+.pisca{position:absolute;top:4px;right:8px;color:#16a34a;font-size:18px;animation:pisca 1s infinite}
+@keyframes pisca{50%{opacity:0}}
+.modal{position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center;padding:10px;z-index:9}
+.modal>div{background:#fff;padding:16px;border-radius:10px;max-width:520px;width:100%;max-height:90vh;overflow:auto}
+.hidden{display:none}
+small{color:#555}
+.qr{width:220px;height:220px}
+details{background:#fff;border-radius:8px;padding:8px;margin:6px 0;box-shadow:0 1px 2px #0002}
+summary{cursor:pointer;font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <h1>🍔 Lanchonete</h1>
+  <nav>
+    <button data-tab="garcom" class="on">Garçom</button>
+    <button data-tab="caixa">Caixa</button>
+    <button data-tab="cozinha">Cozinha</button>
+  </nav>
+</header>
+<main>
+  <section id="garcom"></section>
+  <section id="caixa" class="hidden"></section>
+  <section id="cozinha" class="hidden"></section>
+</main>
+<div id="modal" class="modal hidden"><div id="modalBody"></div></div>
+
+<script>
+// ============ DADOS ============
+const KEY = "lanchonete_v3";
+const DEFAULT = {
+  pix: { chave: "", nome: "LANCHONETE", cidade: "CIDADE" },
+  // uma cozinha só
+  estacoes: [
+    { id: "cozinha", nome: "Cozinha" }
+  ],
+  // grupo: número da mesa principal quando esta mesa está junta a outra; pagos: pagamentos parciais da conta
+  mesas: Array.from({length: 12}, (_, i) => ({ n: i + 1, cliente: null, grupo: null, pagos: [] })),
+  clientes: [],   // {id,nome,telefone,endereco,fiado:[{id,valor,data,desc}]}
+  cardapio: [
+    { id: "p1", nome: "Pizza", categoria: "Pizzas", pizza: true, indisponivel: false, direto: false, estacao: "cozinha",
+      tamanhos: [{nome:"Brotinho",preco:18},{nome:"4 fatias",preco:28},{nome:"6 fatias",preco:38},{nome:"8 fatias",preco:48}],
+      ingredientes: ["Orégano","Cebola","Azeitona","Tomate"],
+      acrescimos: [{nome:"Borda catupiry",preco:8,condicao:{tamanho:"Brotinho"}},{nome:"Borda cheddar",preco:8,condicao:null}],
+      sabores: ["Calabresa","Mussarela","Portuguesa","Frango c/ catupiry"] },
+    { id: "h1", nome: "Hambúrguer", categoria: "Lanches", pizza: false, indisponivel: false, direto: false, estacao: "cozinha",
+      tamanhos: [{nome:"Único",preco:22}], ingredientes: ["Cebola","Tomate","Picles","Alface"],
+      acrescimos: [{nome:"Bacon",preco:5,condicao:null},{nome:"Ovo",preco:3,condicao:null}], sabores: [] },
+    // itens que NÃO vão para a cozinha (entregues direto na mesa)
+    { id: "d1", nome: "Esfirra", categoria: "Salgados", pizza: false, indisponivel: false, direto: true, estacao: "cozinha",
+      tamanhos: [{nome:"Única",preco:8}], ingredientes: [], acrescimos: [], sabores: [] },
+    { id: "d2", nome: "Refrigerante lata", categoria: "Bebidas", pizza: false, indisponivel: false, direto: true, estacao: "cozinha",
+      tamanhos: [{nome:"350ml",preco:6}], ingredientes: [], acrescimos: [], sabores: [] },
+    { id: "d3", nome: "Suco pronto", categoria: "Bebidas", pizza: false, indisponivel: false, direto: true, estacao: "cozinha",
+      tamanhos: [{nome:"300ml",preco:6}], ingredientes: [], acrescimos: [], sabores: [] }
+  ],
+  // pedido: {id,comandaId,mesa(origem),estacao,item,tamanho,sabores,acrescimos,removidos,obs,comanda,entrega,clienteEntrega,
+  //          status(lançado|em preparo|pronto|servido|cancelado),prioridade,hora,valor,avisado,fechado}
+  pedidos: [],
+  rascunhos: {},  // comanda em montagem por mesa
+  historico: [],  // contas fechadas: itens, valores e pagamentos para conferência
+  caixaLog: []
+};
+let db = load();
+// cadastra clientes fictícios automaticamente se ainda não houver nenhum
+(function seedClientes(){
+  if (db.clientes.length) return;
+  const nomes = ["Maria Silva","João Souza","Ana Costa","Carlos Lima","Fernanda Rocha","Pedro Alves","Juliana Dias","Lucas Martins"];
+  const ruas = ["Rua das Flores, 120 - Centro","Av. Beira Mar, 45 - Jussiape","Rua do Comércio, 310 - Centro","Travessa São José, 8 - Bairro Novo","Rua Dois de Julho, 77 - Centro","Av. Principal, 1500 - Jardim Esperança","Rua das Palmeiras, 52 - Vila Nova","Rua Bahia, 209 - Centro"];
+  nomes.forEach((nome, i) => db.clientes.push({
+    id: "t" + i, nome,
+    telefone: "(75) 9" + String(8000 + i * 137).padStart(4, "0") + "-" + String(1000 + i * 271).padStart(4, "0"),
+    endereco: ruas[i], fiado: []
+  }));
+  localStorage.setItem(KEY, JSON.stringify(db));
+})();
+function load(){ try { return Object.assign(structuredClone(DEFAULT), JSON.parse(localStorage.getItem(KEY)) || {}); } catch(e){ return structuredClone(DEFAULT); } }
+function persist(){ localStorage.setItem(KEY, JSON.stringify(db)); }
+function save(){ persist(); render(); }
+window.addEventListener("storage", e => { if (e.key === KEY) { db = load(); render(); } });
+const uid = () => Math.random().toString(36).slice(2, 9);
+const money = v => "R$ " + Number(v || 0).toFixed(2).replace(".", ",");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const stCls = s => ({"lançado":"lancado","em preparo":"preparo","pronto":"pronto","servido":"servido"})[s] || "lancado";
+const cent = v => Math.round(v * 100) / 100;
+const estacaoPadrao = () => db.estacoes[0].id;
+const estOf = p => p.estacao || estacaoPadrao();
+const nomeEstacao = id => (db.estacoes.find(e => e.id === id) || {}).nome || "";
+
+// ============ NAVEGAÇÃO / MODAL ============
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  ["garcom","caixa","cozinha"].forEach(id => document.getElementById(id).classList.toggle("hidden", id !== b.dataset.tab));
+  render();
+});
+const tabAtiva = () => document.querySelector("nav button.on").dataset.tab;
+function modal(html){ document.getElementById("modalBody").innerHTML = html; document.getElementById("modal").classList.remove("hidden"); }
+function fecharModal(){ document.getElementById("modal").classList.add("hidden"); }
+document.getElementById("modal").onclick = e => { if (e.target.id === "modal") fecharModal(); };
+
+// ============ MESAS / GRUPOS ============
+function principal(n){ return db.mesas[n-1].grupo || n; }
+function membros(n){ const p = principal(n); return db.mesas.filter(x => x.n === p || x.grupo === p).map(x => x.n); }
+// pedidos abertos da conta da mesa (inclui mesas juntas); cada pedido guarda a mesa de origem
+function pedidosGrupo(n){
+  const p = principal(n);
+  return db.pedidos.filter(x => !x.fechado && x.status !== "cancelado" && principal(x.mesa) === p);
+}
+function valorGrupo(n){ return cent(pedidosGrupo(n).reduce((s, x) => s + x.valor, 0)); }
+function pagosGrupo(n){ return cent((db.mesas[principal(n)-1].pagos || []).reduce((s, x) => s + x.valor, 0)); }
+function temAviso(mesa){ return pedidosGrupo(mesa.n).some(x => x.status === "pronto" && !x.avisado); }
+function ackGrupo(n){
+  pedidosGrupo(n).forEach(x => { if (x.status === "pronto") x.avisado = true; });
+  persist();
+}
+function juntar(pr, v){
+  const m = db.mesas[pr-1], t = db.mesas[v-1];
+  if (m.pagos?.length) return alert("Esta conta já tem pagamentos parciais. Feche a conta antes de juntar.");
+  if (!m.cliente) m.cliente = t.cliente;
+  t.cliente = null; t.grupo = pr; save();
+}
+function separar(pr){
+  if (db.mesas[pr-1].pagos?.length) return alert("Esta conta já tem pagamentos parciais. Feche a conta antes de separar.");
+  membros(pr).filter(x => x !== pr).forEach(x => { const t = db.mesas[x-1]; t.grupo = null; t.cliente = null; });
+  save();
+}
+function nomeMesaDoPedido(p){ return db.mesas[principal(p.mesa)-1].cliente; }
+
+// ============ REGRAS ============
+function acrescimosDisponiveis(p, tam){ return p.acrescimos.filter(a => !a.condicao?.tamanho || a.condicao.tamanho === tam); }
+
+// ============ PIX (BR Code estático com valor) ============
+function crc16(str){
+  let crc = 0xFFFF;
+  for (let i = 0; i < str.length; i++){
+    crc ^= str.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+  }
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+function tlv(id, v){ return id + String(v.length).padStart(2, "0") + v; }
+function pixPayload(valor){
+  const { chave, nome, cidade } = db.pix;
+  if (!chave) return null;
+  let s = tlv("00","01") + tlv("26", tlv("00","br.gov.bcb.pix") + tlv("01", chave)) + tlv("52","0000") + tlv("53","986");
+  if (valor > 0) s += tlv("54", valor.toFixed(2));
+  s += tlv("58","BR") + tlv("59", nome.slice(0,25)) + tlv("60", cidade.slice(0,15)) + tlv("62", tlv("05","***")) + "6304";
+  return s + crc16(s);
+}
+
+// ============ RENDER ============
+function render(){
+  const t = tabAtiva();
+  if (t === "garcom") renderGarcom();
+  if (t === "caixa") renderCaixa();
+  if (t === "cozinha") renderCozinha();
+}
+
+// agrupa pedidos pela comanda (lançados juntos) e monta o bloco de cada uma
+function htmlComandas(lista, render = cardPedido){
+  const grupos = new Map();
+  lista.forEach(p => { const k = p.comandaId || p.id; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(p); });
+  if (!grupos.size) return "<small>Nenhum pedido.</small>";
+  return [...grupos.values()].map(itens => {
+    const p0 = itens[0];
+    const total = cent(itens.reduce((s, x) => s + x.valor, 0));
+    return `<div class="comanda">
+      <div class="cab"><b>${esc(nomeMesaDoPedido(p0) || "Sem nome")}</b> · Mesa ${p0.mesa} · Comanda das ${p0.hora} · ${itens.length} ${itens.length > 1 ? "itens" : "item"} · ${money(total)}</div>
+      ${itens.map(render).join("")}
+    </div>`;
+  }).join("");
+}
+
+// cartão de pedido usado em mesa, andamento e caixa
+function cardPedido(p){
+  const cls = stCls(p.status);
+  return `<div class="card st-${cls}" style="margin:6px 0">
+    <b>${esc(p.item)}</b> ${esc(p.tamanho||"")} <span class="tag tag-${cls}">${p.status}</span> <small>· ${esc(nomeEstacao(estOf(p)))}</small><br>
+    ${p.sabores?.length ? `<small>Sabores: ${p.sabores.map(esc).join(" / ")}</small><br>`:""}
+    ${p.acrescimos?.length ? `<small>+ ${p.acrescimos.map(a=>esc(a.nome)).join(", ")}</small><br>`:""}
+    ${p.removidos?.length ? `<small>Sem: ${p.removidos.map(esc).join(", ")}</small><br>`:""}
+    ${p.obs ? `<small>Obs: ${esc(p.obs)}</small><br>`:""}
+    ${p.comanda ? `<small>Obs comanda: ${esc(p.comanda)}</small><br>`:""}
+    ${p.entrega ? `<small>🛵 ${p.entrega==="entrega"?"Entrega":"Retirada"}${p.clienteEntrega?" · "+esc(p.clienteEntrega):""}</small><br>`:""}
+    ${money(p.valor)}
+    ${p.status==="lançado" ? `<button class="b r" data-cancel="${p.id}">Cancelar</button>`:""}
+    ${p.status==="pronto" ? `<button class="b az" data-servir="${p.id}">Marcar servido</button>`:""}
+  </div>`;
+}
+function ligaAcoesPedido(el){
+  el.querySelectorAll("[data-cancel]").forEach(b => b.onclick = () => {
+    const p = db.pedidos.find(x => x.id === b.dataset.cancel);
+    if (!p || p.status !== "lançado") return alert("Pedido já está em produção, não pode cancelar.");
+    p.status = "cancelado"; save();
+  });
+  el.querySelectorAll("[data-servir]").forEach(b => b.onclick = () => {
+    const p = db.pedidos.find(x => x.id === b.dataset.servir); if (p) { p.status = "servido"; save(); }
+  });
+}
+
+// ============ TELA GARÇOM ============
+let mesaSel = null;
+let garcomSub = "mesas";
+function listaAndamento(){
+  const ativos = db.pedidos.filter(p => !p.fechado && p.status !== "cancelado");
+  return htmlComandas(ativos);
+}
+function renderGarcom(){
+  const el = document.getElementById("garcom");
+  if (mesaSel) return renderMesa(el, mesaSel, false);
+  const abas = `<div class="row">
+    <button class="b ${garcomSub==="mesas"?"":"s"}" data-gs="mesas">Mesas</button>
+    <button class="b ${garcomSub==="pedidos"?"":"s"}" data-gs="pedidos">Pedidos em andamento</button></div>`;
+  if (garcomSub === "pedidos"){
+    el.innerHTML = abas + `<h2>Pedidos em andamento</h2>${listaAndamento()}`;
+    ligaAcoesPedido(el);
+  } else {
+    el.innerHTML = abas + `<h2>Mesas</h2><div class="grid">${db.mesas.map(m => {
+      const ocupada = m.grupo || m.cliente || pedidosGrupo(m.n).length;
+      const texto = m.grupo ? "junta à mesa "+m.grupo : (m.cliente ? esc(m.cliente) : "livre");
+      return `<div class="card mesa ${ocupada?"ocupada":"livre"}" data-m="${m.n}">
+        ${temAviso(m) ? `<span class="pisca" title="Pedido pronto">●</span>` : ""}
+        <b>Mesa ${m.n}</b><br><small>${texto}</small></div>`;
+    }).join("")}</div>`;
+    el.querySelectorAll(".mesa").forEach(c => c.onclick = () => {
+      const n = principal(+c.dataset.m); const m = db.mesas[n-1];
+      if (!(m.cliente || n in pendNome)){ pedirNomeMesa(n); return; }
+      ackGrupo(n); mesaSel = n; render();
+    });
+  }
+  el.querySelectorAll("[data-gs]").forEach(b => b.onclick = () => { garcomSub = b.dataset.gs; render(); });
+}
+
+let pendNome = {}; // nome para mesa ainda sem pedido (não ocupa a mesa)
+function pedirNomeMesa(n){
+  modal(`<h3>Mesa ${n}</h3><p>Nome de quem pediu:</p>
+    <input id="nm-nome" placeholder="Nome" style="width:90%">
+    <div class="row"><button class="b g" id="nm-ok">Abrir mesa</button><button class="b s" onclick="fecharModal()">Cancelar</button></div>`);
+  document.getElementById("nm-ok").onclick = () => {
+    const nome = document.getElementById("nm-nome").value.trim();
+    pendNome[n] = nome || ("Mesa " + n); mesaSel = n; fecharModal(); render();
+  };
+}
+
+function renderMesa(el, n0, caixa){
+  const n = principal(n0);
+  const m = db.mesas[n-1];
+  const grupo = membros(n);
+  const livres = db.mesas.filter(x => x.n !== n && !grupo.includes(x.n) && !x.grupo && !db.mesas.some(y => y.grupo === x.n))
+    .map(x => `<option value="${x.n}">Mesa ${x.n}${x.cliente ? " ("+esc(x.cliente)+")" : ""}</option>`).join("");
+  const peds = pedidosGrupo(n);
+  el.innerHTML = `
+    <button class="b s" id="voltar">← Mesas</button>
+    <h2>${grupo.length>1 ? "Mesas "+grupo.join(" + ") : "Mesa "+n} — ${esc(m.cliente || pendNome[n] || "")}</h2>
+    <div class="row">
+      <button class="b" id="novo">+ Novo pedido</button>
+      <button class="b az" id="pronto">+ Item pronto</button>
+      <button class="b g" id="conta">Fechar conta (${money(valorGrupo(n))})</button>
+    </div>
+    <div class="row">
+      <select id="juntSel"><option value="">Juntar com outra mesa...</option>${livres}</select>
+      <button class="b" id="juntBtn">Juntar</button>
+      ${grupo.length>1 ? `<button class="b s" id="sepBtn">Separar mesas</button>` : ""}
+    </div>
+    <h3>Pedidos</h3>
+    ${htmlComandas(peds)}`;
+  el.querySelector("#voltar").onclick = () => { delete pendNome[n]; mesaSel = null; render(); };
+  el.querySelector("#novo").onclick = () => novoPedido(n);
+  el.querySelector("#pronto").onclick = () => itemPronto(n);
+  el.querySelector("#conta").onclick = () => fecharConta(n);
+  el.querySelector("#juntBtn").onclick = () => { const v = +el.querySelector("#juntSel").value; if (v) juntar(n, v); };
+  const sepB = el.querySelector("#sepBtn"); if (sepB) sepB.onclick = () => separar(n);
+  ligaAcoesPedido(el);
+}
+
+// --- Item pronto: lança direto na mesa, sem passar pela cozinha ---
+function itemPronto(n){
+  const prontos = db.cardapio.filter(p => p.direto && !p.indisponivel);
+  if (!prontos.length) return alert("Nenhum item pronto cadastrado. Marque 'Não vai pra cozinha' no cadastro do item.");
+  modal(`<h3>Item pronto — Mesa ${n}</h3>
+    <select id="ip-item">${prontos.map(p => `<option value="${p.id}">${esc(p.nome)}</option>`).join("")}</select>
+    <select id="ip-tam"></select>
+    <label>Qtd <input id="ip-qtd" type="number" min="1" value="1" style="width:60px"></label>
+    <div class="row"><button class="b g" id="ip-ok">Lançar direto na mesa</button><button class="b s" onclick="fecharModal()">Cancelar</button></div>`);
+  const selI = document.getElementById("ip-item"), selT = document.getElementById("ip-tam");
+  const montaT = () => {
+    const p = prontos.find(x => x.id === selI.value);
+    selT.innerHTML = p.tamanhos.map(t => `<option value="${t.preco}" data-nome="${esc(t.nome)}">${esc(t.nome)} — ${money(t.preco)}</option>`).join("");
+  };
+  selI.onchange = montaT; montaT();
+  document.getElementById("ip-ok").onclick = () => {
+    const p = prontos.find(x => x.id === selI.value);
+    const opt = selT.selectedOptions[0];
+    const q = Math.max(1, Math.floor(+document.getElementById("ip-qtd").value) || 1);
+    const comandaId = uid();
+    const hora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    for (let k = 0; k < q; k++) db.pedidos.push({
+      id: uid(), comandaId, mesa: n, item: p.nome, tamanho: opt.dataset.nome, estacao: estOf(p),
+      sabores: [], acrescimos: [], removidos: [], obs: "", valor: +opt.value, comanda: "",
+      entrega: null, clienteEntrega: null, status: "servido", prioridade: false, hora, avisado: true, fechado: false, direto: true
+    });
+    if (!db.mesas[n-1].cliente) db.mesas[n-1].cliente = pendNome[n] || ("Mesa " + n);
+    delete pendNome[n];
+    fecharModal(); save();
+  };
+}
+
+// --- Novo pedido: comanda com vários itens ---
+function novoPedido(n){
+  db.rascunhos = db.rascunhos || {};
+  const cart = db.rascunhos[n] || (db.rascunhos[n] = []);
+  modal(`
+    <h3>Novo pedido — Mesa ${n}</h3>
+    <select id="np-item">${db.cardapio.map(p => `<option value="${p.id}" ${p.indisponivel?"disabled":""}>${esc(p.nome)}${p.indisponivel?" (em falta)":""}</option>`).join("")}</select>
+    <div id="np-det"></div>
+    <label>Qtd <input id="np-qtd" type="number" min="1" value="1" style="width:60px"></label>
+    <button class="b" id="np-add">+ Adicionar ao pedido</button>
+    <h4>Comanda (<span id="np-n">0</span> itens)</h4>
+    <div id="np-cart"></div>
+    <hr>
+    <div class="row">
+      <label><input type="radio" name="ent" value="mesa" checked> Consumo no local</label>
+      <label><input type="radio" name="ent" value="entrega"> Entrega</label>
+      <label><input type="radio" name="ent" value="retirada"> Retirada</label>
+    </div>
+    <input id="np-cli" placeholder="Cliente cadastrado (opcional)" list="cli-list" style="width:90%">
+    <datalist id="cli-list">${db.clientes.map(c => `<option value="${esc(c.nome)}">`).join("")}</datalist>
+    <textarea id="np-obs" rows="2" placeholder="Observação da comanda" style="width:100%"></textarea>
+    <div class="row"><button class="b g" id="np-ok">Revisar comanda</button><button class="b s" onclick="fecharModal()">Fechar</button></div>`);
+
+  const selEl = document.getElementById("np-item");
+  function montaDet(){
+    const p = db.cardapio.find(x => x.id === selEl.value); if (!p) return;
+    document.getElementById("np-det").innerHTML = `
+      <div class="row"><label>Tamanho <select id="np-tam">${p.tamanhos.map(t => `<option>${esc(t.nome)}</option>`).join("")}</select></label></div>
+      ${p.pizza ? `<div class="row"><label><input type="radio" name="inteira" value="inteira" checked> Inteira</label>
+        <label><input type="radio" name="inteira" value="meia"> Meia a meia</label></div><div id="np-sab"></div>` : ""}
+      <div id="np-acr"></div>
+      ${p.ingredientes.length ? `<div>Retirar: ${p.ingredientes.map(i => `<label><input type="checkbox" class="np-rem" value="${esc(i)}"> ${esc(i)}</label>`).join(" ")}</div>` : ""}
+      <input id="np-iobs" placeholder="Observação deste item" style="width:90%">`;
+    const atSab = () => {
+      const el = document.getElementById("np-sab"); if (!el) return;
+      const meia = document.querySelector("input[name=inteira]:checked")?.value === "meia";
+      const opts = p.sabores.map(s => `<option>${esc(s)}</option>`).join("");
+      el.innerHTML = p.sabores.length ? `<select class="np-sabor">${opts}</select>${meia ? ` <select class="np-sabor">${opts}</select>` : ""}` : "";
+    };
+    const atAcr = () => {
+      const disp = acrescimosDisponiveis(p, document.getElementById("np-tam").value);
+      document.getElementById("np-acr").innerHTML = disp.length ? "Acréscimos: " + disp.map(a => `<label><input type="checkbox" class="np-acr" value="${esc(a.nome)}"> ${esc(a.nome)} (+${money(a.preco)})</label>`).join(" ") : "";
+    };
+    atSab(); atAcr();
+    document.getElementById("np-tam").onchange = atAcr;
+    document.querySelectorAll("input[name=inteira]").forEach(r => r.onchange = atSab);
+  }
+  selEl.onchange = montaDet; montaDet();
+
+  function lerItem(){
+    const p = db.cardapio.find(x => x.id === selEl.value);
+    if (!p) return alert("Escolha um item do cardápio.");
+    if (p.indisponivel) return alert("Este item está em falta. Escolha outro.");
+    const tam = document.getElementById("np-tam").value;
+    const meia = document.querySelector("input[name=inteira]:checked")?.value === "meia";
+    const sabores = [...document.querySelectorAll(".np-sabor")].map(s => s.value);
+    const nomes = [...document.querySelectorAll(".np-acr:checked")].map(c => c.value);
+    const acr = acrescimosDisponiveis(p, tam).filter(a => nomes.includes(a.nome)).map(a => ({ nome: a.nome, preco: a.preco }));
+    const base = p.tamanhos.find(t => t.nome === tam)?.preco || 0;
+    return {
+      item: p.nome, tamanho: tam, estacao: estOf(p), direto: !!p.direto,
+      sabores: meia ? sabores : sabores.slice(0, 1),
+      acrescimos: acr,
+      removidos: [...document.querySelectorAll(".np-rem:checked")].map(c => c.value),
+      obs: document.getElementById("np-iobs").value.trim(),
+      valor: base + acr.reduce((s, a) => s + a.preco, 0)
+    };
+  }
+  function renderCart(){
+    db.rascunhos[n] = cart; persist();
+    document.getElementById("np-n").textContent = cart.length;
+    document.getElementById("np-cart").innerHTML = cart.length
+      ? cart.map((it, i) => `<div class="card" style="margin:4px 0">
+          <b>${it.qtd>1?it.qtd+"x ":""}${esc(it.item)}</b> ${esc(it.tamanho)} — ${money(it.valor*(it.qtd||1))} <button class="b r" data-rm="${i}">remover</button><br>
+          <small>${it.sabores.length ? "Sabores: "+it.sabores.map(esc).join(" / ")+" · " : ""}${it.acrescimos.length ? "+ "+it.acrescimos.map(a=>esc(a.nome)).join(", ")+" · " : ""}${it.removidos.length ? "Sem: "+it.removidos.map(esc).join(", ")+" · " : ""}${it.obs ? "Obs: "+esc(it.obs) : ""}</small>
+        </div>`).join("") + `<b>Total: ${money(cart.reduce((s,i)=>s+i.valor*(i.qtd||1),0))}</b>`
+      : "<small>Nenhum item na comanda.</small>";
+    document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { cart.splice(+b.dataset.rm, 1); renderCart(); });
+  }
+  renderCart();
+  document.getElementById("np-add").onclick = () => {
+    const it = lerItem(); if (!it) return;
+    const q = Math.max(1, Math.floor(+document.getElementById("np-qtd").value) || 1);
+    const assina = x => JSON.stringify([x.item, x.tamanho, x.sabores, x.acrescimos, x.removidos, x.obs]);
+    const igual = cart.find(c => assina(c) === assina(it));
+    if (igual) igual.qtd = (igual.qtd || 1) + q; else cart.push({ ...it, qtd: q });
+    document.getElementById("np-qtd").value = 1;
+    renderCart(); montaDet();
+  };
+  document.getElementById("np-ok").onclick = () => {
+    if (!cart.length) return alert("Adicione pelo menos um item.");
+    const tipo = document.querySelector("input[name=ent]:checked").value;
+    const cli = document.getElementById("np-cli").value.trim();
+    const comanda = document.getElementById("np-obs").value.trim();
+    const total = cart.reduce((s, i) => s + i.valor * (i.qtd || 1), 0);
+    modal(`<h3>Revisar comanda — Mesa ${n}</h3>
+      <p><small>Confira com o cliente antes de enviar para a cozinha.</small></p>
+      ${cart.map(it => `<div class="card" style="margin:4px 0">
+        <b>${it.qtd>1?it.qtd+"x ":""}${esc(it.item)}</b> ${esc(it.tamanho)} — ${money(it.valor*(it.qtd||1))} <small>· ${esc(nomeEstacao(it.estacao))}</small><br>
+        <small>${it.sabores.length ? "Sabores: "+it.sabores.map(esc).join(" / ")+" · " : ""}${it.acrescimos.length ? "+ "+it.acrescimos.map(a=>esc(a.nome)).join(", ")+" · " : ""}${it.removidos.length ? "Sem: "+it.removidos.map(esc).join(", ")+" · " : ""}${it.obs ? "Obs: "+esc(it.obs) : ""}</small>
+      </div>`).join("")}
+      <p><b>Total: ${money(total)}</b></p>
+      <p><small>${tipo==="mesa" ? "Consumo no local" : (tipo==="entrega" ? "Entrega" : "Retirada")}${cli ? " · Cliente: "+esc(cli) : ""}${comanda ? " · Obs: "+esc(comanda) : ""}</small></p>
+      <div class="row"><button class="b g" id="rv-ok">Confirmar e lançar para cozinha</button><button class="b s" id="rv-back">Voltar e editar</button></div>`);
+    document.getElementById("rv-back").onclick = () => novoPedido(n);
+    document.getElementById("rv-ok").onclick = () => {
+      const hora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      const comandaId = uid(); // todos os itens desta comanda ficam juntos
+      cart.forEach(it => { for (let k = 0; k < (it.qtd || 1); k++) db.pedidos.push({
+        id: uid(), comandaId, mesa: n, ...it, comanda,
+        entrega: tipo === "mesa" ? null : tipo, clienteEntrega: cli || null,
+        status: it.direto ? "servido" : "lançado", prioridade: false, hora, avisado: false, fechado: false
+      }); });
+      if (!db.mesas[n-1].cliente) db.mesas[n-1].cliente = pendNome[n] || ("Mesa " + n);
+      delete pendNome[n];
+      delete db.rascunhos[n];
+      fecharModal(); save();
+    };
+  };
+}
+
+// --- Fechar conta: pagamentos parciais e divisão ---
+function fecharConta(n0){
+  const n = principal(n0);
+  const total = valorGrupo(n);
+  if (!total) return alert("Nenhum pedido para fechar.");
+  const pagos = db.mesas[n-1].pagos || [];
+  const pago = pagosGrupo(n);
+  const restante = cent(total - pago);
+  modal(`
+    <h3>Conta — Mesa ${n}</h3>
+    <p>Total: <b>${money(total)}</b> · Já pago: <b>${money(pago)}</b> · <b style="color:#dc2626">A pagar: ${money(restante)}</b></p>
+    ${pagos.length ? `<div><small>Pagamentos já recebidos:</small><br>${pagos.map(p => `<small>· ${esc(p.forma)} ${money(p.valor)} (${p.hora})</small>`).join("<br>")}</div>` : ""}
+    <div class="row">Dividir igualmente em <input type="number" id="divN" min="1" value="1" style="width:60px"> pessoas
+      → cada parte: <b id="divInfo"></b></div>
+    <hr>
+    <div class="row">Valor a receber agora: <input type="number" id="pgValor" step="0.01" min="0.01" max="${restante}" value="${restante.toFixed(2)}" style="width:110px">
+      <small>(pode ser parcial)</small></div>
+    <div class="row">
+      <button class="b" data-pg="dinheiro">Dinheiro</button>
+      <button class="b" data-pg="cartao">Cartão</button>
+      <button class="b" data-pg="conta">Conta (fiado)</button>
+      <button class="b g" data-pg="pix">Pix</button>
+    </div>
+    <div id="pgArea"></div>
+    <button class="b s" onclick="fecharModal()">Voltar</button>`);
+  const atualizaDiv = () => {
+    const k = Math.max(1, +document.getElementById("divN").value || 1);
+    document.getElementById("divInfo").textContent = money(restante / k);
+  };
+  document.getElementById("divN").oninput = atualizaDiv; atualizaDiv();
+  document.querySelectorAll("[data-pg]").forEach(b => b.onclick = () => {
+    const v = cent(+document.getElementById("pgValor").value);
+    if (!(v > 0)) return alert("Informe um valor maior que zero.");
+    if (v > restante + 0.005) return alert("O valor é maior que o que falta pagar (" + money(restante) + ").");
+    pagar(n, b.dataset.pg, v, restante);
+  });
+}
+function pagar(n, forma, valor, restante){
+  const area = document.getElementById("pgArea");
+  if (forma === "pix"){
+    const payload = pixPayload(valor);
+    if (!payload){ area.innerHTML = `<p>Cadastre a chave Pix na aba Caixa > Pix primeiro.</p>`; return; }
+    area.innerHTML = `<p>Escaneie o QR (valor ${money(valor)}):</p>
+      <img class="qr" src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(payload)}" alt="QR Pix">
+      <p><small>Pix copia e cola:</small></p><textarea rows="3" style="width:100%" readonly>${payload}</textarea>
+      <button class="b g" id="pixOk">Confirmar recebimento de ${money(valor)}</button>`;
+    document.getElementById("pixOk").onclick = () => registrarPagamento(n, "Pix", valor);
+    return;
+  }
+  if (forma === "conta"){
+    const opts = db.clientes.map(c => `<option value="${c.id}">${esc(c.nome)}</option>`).join("");
+    area.innerHTML = `<p>Anotar ${money(valor)} no fiado:</p>
+      <select id="fiadoCli"><option value="">— escolha o cliente —</option>${opts}</select>
+      <button class="b g" id="fOk">Anotar fiado</button>`;
+    document.getElementById("fOk").onclick = () => {
+      const id = document.getElementById("fiadoCli").value;
+      if (!id) return alert("Escolha um cliente cadastrado.");
+      const c = db.clientes.find(x => x.id === id);
+      c.fiado.push({ id: uid(), valor, data: new Date().toLocaleDateString("pt-BR"), desc: "Mesa " + n });
+      registrarPagamento(n, "Fiado - " + c.nome, valor);
+    };
+    return;
+  }
+  area.innerHTML = `<button class="b g" id="pOk">Confirmar ${forma} de ${money(valor)}</button>`;
+  document.getElementById("pOk").onclick = () => registrarPagamento(n, forma, valor);
+}
+// registra um pagamento; se cobrir o total, fecha a conta
+function registrarPagamento(n, forma, valor){
+  const m = db.mesas[n-1];
+  m.pagos = m.pagos || [];
+  m.pagos.push({ forma, valor, hora: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) });
+  if (pagosGrupo(n) >= valorGrupo(n) - 0.005){
+    finalizarMesa(n);
+  } else {
+    fecharModal(); save(); fecharConta(n);
+  }
+}
+function finalizarMesa(n){
+  const peds = pedidosGrupo(n);
+  const grp = membros(n);
+  const m = db.mesas[n-1];
+  const pagos = m.pagos || [];
+  const total = valorGrupo(n);
+  db.historico.push({
+    id: uid(),
+    data: new Date().toLocaleDateString("pt-BR"),
+    hora: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
+    mesas: grp, cliente: m.cliente || "", forma: [...new Set(pagos.map(p => p.forma))].join(" + "), total, pagamentos: pagos,
+    itens: peds.map(p => ({ comanda: p.comandaId || p.id, hora: p.hora, mesa: p.mesa, item: p.item, tamanho: p.tamanho,
+      sabores: p.sabores, acrescimos: p.acrescimos.map(a => a.nome), removidos: p.removidos, obs: p.obs, valor: p.valor }))
+  });
+  peds.forEach(x => x.fechado = true);
+  grp.forEach(x => { const t = db.mesas[x-1]; t.cliente = null; t.grupo = null; t.pagos = []; });
+  mesaSel = null; fecharModal(); save();
+}
+
+// ============ TELA CAIXA ============
+let caixaSub = "mesas";
+function renderCaixa(){
+  const el = document.getElementById("caixa");
+  const btn = (id, label) => `<button class="b ${caixaSub===id?"":"s"}" data-sub="${id}">${label}</button>`;
+  el.innerHTML = `<div class="row">${btn("mesas","Mesas")}${btn("andamento","Pedidos em andamento")}${btn("historico","Histórico de contas")}${btn("clientes","Clientes / Fiado")}${btn("cardapio","Cardápio")}${btn("cozinhas","Cozinhas")}${btn("pix","Pix")}</div><div id="cxBody"></div>`;
+  el.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => { caixaSub = b.dataset.sub; mesaSel = null; render(); });
+  const body = el.querySelector("#cxBody");
+  if (caixaSub === "mesas"){
+    if (mesaSel) return renderMesa(body, mesaSel, true);
+    body.innerHTML = configMesasPanel() + pausaPanel() + `<div class="grid">${db.mesas.map(m => {
+      const ocupada = m.grupo || m.cliente || pedidosGrupo(m.n).length;
+      const texto = m.grupo ? "junta à mesa "+m.grupo : (m.cliente ? esc(m.cliente)+"<br>"+money(valorGrupo(m.n)) : "livre");
+      return `<div class="card mesa ${ocupada?"ocupada":"livre"}" data-m="${m.n}">
+        ${temAviso(m) ? `<span class="pisca">●</span>` : ""}
+        <b>Mesa ${m.n}</b><br><small>${texto}</small></div>`;
+    }).join("")}</div>`;
+    body.querySelectorAll(".mesa").forEach(c => c.onclick = () => { const n = principal(+c.dataset.m); if (!(db.mesas[n-1].cliente || n in pendNome)){ pedirNomeMesa(n); return; } mesaSel = n; ackGrupo(n); render(); });
+    body.querySelector("#qtdBtn").onclick = () => ajustarMesas(+body.querySelector("#qtdMesas").value || 1);
+    body.querySelector("#pausaBtn").onclick = () => {
+      const p = db.cardapio.find(x => x.id === body.querySelector("#pausaSel").value); if (!p) return;
+      p.indisponivel = !p.indisponivel; save();
+    };
+  }
+  if (caixaSub === "andamento"){
+    body.innerHTML = `<h2>Pedidos em andamento</h2>${listaAndamento()}`;
+    ligaAcoesPedido(body);
+  }
+  if (caixaSub === "historico") renderHistorico(body);
+  if (caixaSub === "clientes") renderClientes(body);
+  if (caixaSub === "cardapio") renderCardapio(body);
+  if (caixaSub === "cozinhas") renderEstacoes(body);
+  if (caixaSub === "pix") renderPix(body);
+}
+function renderEstacoes(el){
+  el.innerHTML = `<div class="card"><b>Cozinhas</b><br>
+    <small>Cada item do cardápio vai para uma cozinha, e cada cozinha tem a sua tela.</small>
+    <div style="margin-top:8px">${db.estacoes.map(e => `<div class="row">
+      <input value="${esc(e.nome)}" data-en="${e.id}" style="width:240px">
+      <button class="b g" data-es="${e.id}">Salvar nome</button>
+      <button class="b r" data-ed="${e.id}">Excluir</button></div>`).join("")}</div>
+    <div class="row"><input id="novaEst" placeholder="Nome da nova cozinha (ex.: Cozinha Bebidas)" style="width:260px">
+      <button class="b" id="addEst">Adicionar cozinha</button></div></div>`;
+  el.querySelectorAll("[data-es]").forEach(b => b.onclick = () => {
+    const e = db.estacoes.find(x => x.id === b.dataset.es);
+    const v = el.querySelector(`[data-en="${e.id}"]`).value.trim();
+    if (v) { e.nome = v; save(); }
+  });
+  el.querySelectorAll("[data-ed]").forEach(b => b.onclick = () => {
+    const id = b.dataset.ed;
+    if (db.estacoes.length <= 1) return alert("Mantenha pelo menos uma cozinha.");
+    if (db.cardapio.some(p => estOf(p) === id)) return alert("Há itens do cardápio nesta cozinha. Troque a cozinha desses itens antes de excluir.");
+    if (db.pedidos.some(p => !p.fechado && p.status !== "cancelado" && estOf(p) === id)) return alert("Há pedidos abertos nesta cozinha.");
+    db.estacoes = db.estacoes.filter(e => e.id !== id);
+    save();
+  });
+  el.querySelector("#addEst").onclick = () => {
+    const v = el.querySelector("#novaEst").value.trim(); if (!v) return;
+    db.estacoes.push({ id: uid(), nome: v }); save();
+  };
+}
+function renderHistorico(el){
+  if (!db.historico.length){ el.innerHTML = "<small>Nenhuma conta fechada ainda.</small>"; return; }
+  el.innerHTML = [...db.historico].reverse().map(h => {
+    const comandas = new Set(h.itens.map(i => i.comanda)).size;
+    const pagTxt = (h.pagamentos || []).map(p => `${esc(p.forma)} ${money(p.valor)}`).join(" + ");
+    return `<details>
+      <summary>${h.data} ${h.hora} · Mesa(s) ${h.mesas.join(" + ")} · ${esc(h.cliente||"sem nome")} · <b>${money(h.total)}</b></summary>
+      <small>Pagamento: ${pagTxt || esc(h.forma)}</small>
+      <table style="width:100%;border-collapse:collapse;margin-top:6px;font-size:14px">
+        <tr style="text-align:left;border-bottom:1px solid #ddd"><th>Hora</th><th>Mesa</th><th>Item</th><th>Detalhes</th><th>Valor</th></tr>
+        ${h.itens.map(i => `<tr style="border-bottom:1px solid #eee">
+          <td>${esc(i.hora)}</td><td>${i.mesa}</td>
+          <td>${esc(i.item)} ${esc(i.tamanho||"")}</td>
+          <td><small>${[i.sabores?.length ? "Sabores: "+i.sabores.map(esc).join(" / ") : "",
+            i.acrescimos?.length ? "+ "+i.acrescimos.map(esc).join(", ") : "",
+            i.removidos?.length ? "Sem: "+i.removidos.map(esc).join(", ") : "",
+            i.obs ? "Obs: "+esc(i.obs) : ""].filter(Boolean).join(" · ")}</small></td>
+          <td>${money(i.valor)}</td></tr>`).join("")}
+        <tr><td colspan="4"><b>Total (${comandas} comanda${comandas>1?"s":""})</b></td><td><b>${money(h.total)}</b></td></tr>
+      </table></details>`;
+  }).join("");
+}
+function configMesasPanel(){
+  return `<div class="card" style="margin-bottom:12px"><b>Quantidade de mesas</b> <small>(atual: ${db.mesas.length})</small><br>
+    <input id="qtdMesas" type="number" min="1" max="200" value="${db.mesas.length}" style="width:90px">
+    <button class="b g" id="qtdBtn">Salvar quantidade</button>
+    <br><small>Para reduzir, as mesas removidas precisam estar livres.</small></div>`;
+}
+function ajustarMesas(q){
+  q = Math.max(1, Math.min(200, Math.floor(q)));
+  const atual = db.mesas.length;
+  if (q > atual){
+    for (let i = atual + 1; i <= q; i++) db.mesas.push({ n: i, cliente: null, grupo: null, pagos: [] });
+  } else if (q < atual){
+    const removendo = db.mesas.filter(m => m.n > q);
+    const emUso = removendo.filter(m => m.cliente || m.grupo || (m.pagos||[]).length || pedidosGrupo(m.n).length || db.mesas.some(y => y.grupo === m.n));
+    if (emUso.length) return alert("As mesas " + emUso.map(m => m.n).join(", ") + " estão em uso. Feche a conta antes de reduzir.");
+    db.mesas = db.mesas.slice(0, q);
+  }
+  save();
+}
+function pausaPanel(){
+  const opts = db.cardapio.map(p => `<option value="${p.id}">${esc(p.nome)}${p.indisponivel?" (em falta)":""}</option>`).join("");
+  return `<div class="card" style="margin-bottom:12px"><b>Pausar item específico</b><br>
+    <small>O item some do painel do garçom enquanto estiver em falta.</small><br>
+    <select id="pausaSel">${opts}</select>
+    <button class="b r" id="pausaBtn">Pausar / reativar</button></div>`;
+}
+function renderCardapio(el){
+  el.innerHTML = `
+    <button class="b" id="addItem">+ Novo item</button> <button class="b s" id="testItems">Adicionar itens de teste</button>
+    <div class="grid" style="margin-top:8px">${db.cardapio.map(p => `
+      <div class="card">
+        <b>${esc(p.nome)}</b><br><small>${esc(p.categoria||"")} · ${esc(nomeEstacao(estOf(p)))}</small>${p.direto?"<br><small><b>Direto na mesa</b></small>":""}<br>
+        ${p.tamanhos.map(t => `<small>${esc(t.nome)}: ${money(t.preco)}</small>`).join("<br>")}<br>
+        ${p.indisponivel ? "<span class='tag' style='background:#fecaca'>EM FALTA</span><br>" : ""}
+        <button class="b ${p.indisponivel?"g":"r"}" data-pausa="${p.id}">${p.indisponivel?"Reativar":"Pausar"}</button>
+        <button class="b s" data-edit="${p.id}">Editar</button>
+      </div>`).join("")}</div>`;
+  el.querySelector("#addItem").onclick = () => editarItem(null);
+  el.querySelector("#testItems").onclick = () => addItensTeste();
+  el.querySelectorAll("[data-pausa]").forEach(b => b.onclick = () => {
+    const p = db.cardapio.find(x => x.id === b.dataset.pausa); p.indisponivel = !p.indisponivel; save();
+  });
+  el.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editarItem(b.dataset.edit));
+}
+function editarItem(id){
+  const p = id ? db.cardapio.find(x => x.id === id) : { id: uid(), nome:"", categoria:"", pizza:false, indisponivel:false, estacao: estacaoPadrao(),
+    tamanhos:[{nome:"Único",preco:0}], ingredientes:[], acrescimos:[], sabores:[] };
+  modal(`<h3>${id?"Editar":"Novo"} item</h3>
+    <input id="i-nome" placeholder="Nome" value="${esc(p.nome)}"><br>
+    <input id="i-cat" placeholder="Categoria" value="${esc(p.categoria)}"><br>
+    <small>Cozinha que prepara este item</small><br>
+    <select id="i-est">${db.estacoes.map(e => `<option value="${e.id}" ${estOf(p)===e.id?"selected":""}>${esc(e.nome)}</option>`).join("")}</select><br>
+    <label><input type="checkbox" id="i-pizza" ${p.pizza?"checked":""}> É pizza (aceita inteira/meia)</label><br>
+    <label><input type="checkbox" id="i-direto" ${p.direto?"checked":""}> Não vai pra cozinha (entrega direto na mesa)</label><br>
+    <small>Tamanhos (um por linha: <b>Nome;preço</b>)</small>
+    <textarea id="i-tam" rows="4" style="width:100%">${p.tamanhos.map(t=>t.nome+";"+t.preco).join("\n")}</textarea>
+    <small>Sabores (um por linha)</small><textarea id="i-sab" rows="3" style="width:100%">${p.sabores.join("\n")}</textarea>
+    <small>Ingredientes retiráveis (um por linha)</small><textarea id="i-ing" rows="3" style="width:100%">${p.ingredientes.join("\n")}</textarea>
+    <small>Acréscimos (<b>Nome;preço;tamanho-condição opcional</b>, ex.: Borda catupiry;8;Brotinho)</small>
+    <textarea id="i-acr" rows="4" style="width:100%">${p.acrescimos.map(a=>a.nome+";"+a.preco+(a.condicao?.tamanho?";"+a.condicao.tamanho:"")).join("\n")}</textarea>
+    <div class="row"><button class="b g" id="i-ok">Salvar</button>${id?`<button class="b r" id="i-del">Excluir</button>`:""}<button class="b s" onclick="fecharModal()">Cancelar</button></div>`);
+  const linhas = s => s.split("\n").map(x => x.trim()).filter(Boolean);
+  document.getElementById("i-ok").onclick = () => {
+    const item = {
+      id: p.id, nome: document.getElementById("i-nome").value.trim(),
+      categoria: document.getElementById("i-cat").value.trim(),
+      estacao: document.getElementById("i-est").value,
+      pizza: document.getElementById("i-pizza").checked,
+      direto: document.getElementById("i-direto").checked,
+      indisponivel: p.indisponivel,
+      tamanhos: linhas(document.getElementById("i-tam").value).map(l => { const [n,pr] = l.split(";"); return { nome: n.trim(), preco: +String(pr).replace(",",".") || 0 }; }),
+      sabores: linhas(document.getElementById("i-sab").value),
+      ingredientes: linhas(document.getElementById("i-ing").value),
+      acrescimos: linhas(document.getElementById("i-acr").value).map(l => { const [n,pr,t] = l.split(";"); return { nome: n.trim(), preco: +String(pr).replace(",",".") || 0, condicao: t ? { tamanho: t.trim() } : null }; })
+    };
+    if (!item.nome) return alert("Informe o nome.");
+    const idx = db.cardapio.findIndex(x => x.id === item.id);
+    if (idx >= 0) db.cardapio[idx] = item; else db.cardapio.push(item);
+    fecharModal(); save();
+  };
+  if (id) document.getElementById("i-del").onclick = () => { db.cardapio = db.cardapio.filter(x => x.id !== id); fecharModal(); save(); };
+}
+function addItensTeste(){
+  const novos = [
+    {nome:"X-Salada",categoria:"Lanches",estacao:"lanche",tamanhos:[{nome:"Único",preco:18}],ingredientes:["Alface","Tomate","Maionese"],acrescimos:[{nome:"Ovo",preco:3,condicao:null}],sabores:[]},
+    {nome:"X-Bacon",categoria:"Lanches",estacao:"lanche",tamanhos:[{nome:"Único",preco:24}],ingredientes:["Cebola","Picles"],acrescimos:[{nome:"Queijo extra",preco:4,condicao:null}],sabores:[]},
+    {nome:"Batata frita",categoria:"Porções",estacao:"porcao",tamanhos:[{nome:"Pequena",preco:14},{nome:"Grande",preco:22}],ingredientes:[],acrescimos:[{nome:"Cheddar",preco:6,condicao:null}],sabores:[]},
+    {nome:"Pastel de carne",categoria:"Salgados",estacao:"porcao",tamanhos:[{nome:"Único",preco:9}],ingredientes:["Azeitona"],acrescimos:[],sabores:[]},
+    {nome:"Suco de laranja",categoria:"Bebidas",estacao:"lanche",tamanhos:[{nome:"300ml",preco:7},{nome:"500ml",preco:10}],ingredientes:[],acrescimos:[],sabores:[]},
+    {nome:"Água mineral",categoria:"Bebidas",estacao:"lanche",tamanhos:[{nome:"500ml",preco:4}],ingredientes:[],acrescimos:[],sabores:[]},
+    {nome:"Pizza Margherita",categoria:"Pizzas",estacao:"pizza",pizza:true,tamanhos:[{nome:"Brotinho",preco:18},{nome:"4 fatias",preco:28},{nome:"6 fatias",preco:38}],ingredientes:["Orégano","Cebola"],acrescimos:[{nome:"Borda catupiry",preco:8,condicao:{tamanho:"Brotinho"}},{nome:"Borda cheddar",preco:10,condicao:null}],sabores:["Mussarela","Calabresa","Frango"]}
+  ];
+  novos.forEach(x => { if (!db.cardapio.some(p => p.nome === x.nome)) db.cardapio.push({ pizza:false, indisponivel:false, id: uid(), ...x }); });
+  save();
+}
+function renderClientes(el){
+  el.innerHTML = `
+    <button class="b" id="addCli">+ Cadastrar cliente</button>
+    <div style="margin-top:8px">${db.clientes.map(c => {
+      const saldo = c.fiado.reduce((s,f) => s + f.valor, 0);
+      return `<div class="card" style="margin:6px 0"><b>${esc(c.nome)}</b> <small>${esc(c.telefone||"")} ${esc(c.endereco||"")}</small><br>
+        Fiado em aberto: <b>${money(saldo)}</b>
+        <button class="b s" data-ecli="${c.id}">Editar</button>
+        <button class="b g" data-quit="${c.id}">Registrar pagamento do fiado</button></div>`;
+    }).join("") || "<small>Nenhum cliente.</small>"}</div>`;
+  el.querySelector("#addCli").onclick = () => editarCliente(null);
+  el.querySelectorAll("[data-ecli]").forEach(b => b.onclick = () => editarCliente(b.dataset.ecli));
+  el.querySelectorAll("[data-quit]").forEach(b => b.onclick = () => abrirPagFiado(db.clientes.find(x => x.id === b.dataset.quit)));
+}
+function abrirPagFiado(c){
+  const saldo = c.fiado.reduce((s,f) => s + f.valor, 0);
+  modal(`<h3>Pagamento do fiado — ${esc(c.nome)}</h3><p>Em aberto: <b>${money(saldo)}</b></p>
+    <input id="fp-v" type="number" step="0.01" value="${saldo.toFixed(2)}" style="width:120px">
+    <div class="row"><button class="b g" id="fp-ok">Registrar</button><button class="b s" onclick="fecharModal()">Cancelar</button></div>`);
+  document.getElementById("fp-ok").onclick = () => {
+    let rest = +document.getElementById("fp-v").value || 0;
+    if (rest <= 0) return;
+    c.fiado = c.fiado.filter(f => { if (rest <= 0) return true; if (f.valor <= rest){ rest -= f.valor; return false; } f.valor -= rest; rest = 0; return true; });
+    fecharModal(); save();
+  };
+}
+function editarCliente(id){
+  const c = id ? db.clientes.find(x => x.id === id) : { id: uid(), nome:"", telefone:"", endereco:"", fiado:[] };
+  modal(`<h3>${id?"Editar":"Novo"} cliente</h3>
+    <input id="c-nome" placeholder="Nome" value="${esc(c.nome)}"><br>
+    <input id="c-tel" placeholder="Telefone" value="${esc(c.telefone)}"><br>
+    <input id="c-end" placeholder="Endereço" value="${esc(c.endereco)}" style="width:90%"><br>
+    <div class="row"><button class="b g" id="c-ok">Salvar</button>${id?`<button class="b r" id="c-del">Excluir</button>`:""}<button class="b s" onclick="fecharModal()">Cancelar</button></div>`);
+  document.getElementById("c-ok").onclick = () => {
+    const nome = document.getElementById("c-nome").value.trim();
+    if (!nome) return alert("Informe o nome.");
+    const novo = { ...c, nome, telefone: document.getElementById("c-tel").value.trim(), endereco: document.getElementById("c-end").value.trim() };
+    const idx = db.clientes.findIndex(x => x.id === c.id);
+    if (idx >= 0) db.clientes[idx] = novo; else db.clientes.push(novo);
+    fecharModal(); save();
+  };
+  if (id) document.getElementById("c-del").onclick = () => { db.clientes = db.clientes.filter(x => x.id !== id); fecharModal(); save(); };
+}
+function renderPix(el){
+  el.innerHTML = `<div class="card">
+    <p><small>Chave Pix (CPF, celular, e-mail ou aleatória):</small></p>
+    <input id="px-chave" placeholder="Chave Pix" value="${esc(db.pix.chave)}" style="width:260px"><br>
+    <input id="px-nome" placeholder="Nome do recebedor (máx 25)" value="${esc(db.pix.nome)}"><br>
+    <input id="px-cid" placeholder="Cidade (máx 15)" value="${esc(db.pix.cidade)}"><br>
+    <button class="b g" id="px-ok">Salvar</button></div>`;
+  document.getElementById("px-ok").onclick = () => {
+    db.pix = { chave: document.getElementById("px-chave").value.trim(),
+      nome: document.getElementById("px-nome").value.trim() || "LANCHONETE",
+      cidade: document.getElementById("px-cid").value.trim() || "CIDADE" };
+    save();
+  };
+}
+
+// ============ TELA COZINHA ============
+let kitchenSel = null;
+function renderCozinha(){
+  const el = document.getElementById("cozinha");
+  if (!db.estacoes.some(e => e.id === kitchenSel)) kitchenSel = estacaoPadrao();
+  const ativos = db.pedidos.filter(p => !p.fechado && (p.status === "lançado" || p.status === "em preparo" || p.status === "pronto"));
+  const doSetor = ativos.filter(p => estOf(p) === kitchenSel);
+  const col = s => doSetor.filter(p => p.status === s).sort((a,b) => b.prioridade - a.prioridade);
+  const lanc = col("lançado"), prep = col("em preparo"), pron = col("pronto");
+  const tabs = db.estacoes.map(e => {
+    const c = ativos.filter(p => estOf(p) === e.id).length;
+    return `<button class="b ${e.id===kitchenSel?"":"s"}" data-est="${e.id}">${esc(e.nome)} (${c})</button>`;
+  }).join("");
+  const card = (p, acao) => `
+    <div class="card st-${stCls(p.status)} ${p.prioridade?"prio":""}" style="margin:6px 0">
+      <b>Mesa ${p.mesa}</b> — ${esc(p.item)} ${esc(p.tamanho||"")} ${p.prioridade?"🔥 PRIORIDADE":""}<br>
+      ${p.sabores?.length ? `<small>Sabores: ${p.sabores.map(esc).join(" / ")}</small><br>`:""}
+      ${p.acrescimos?.length ? `<small>+ ${p.acrescimos.map(a=>esc(a.nome)).join(", ")}</small><br>`:""}
+      ${p.removidos?.length ? `<small><b>SEM:</b> ${p.removidos.map(esc).join(", ")}</small><br>`:""}
+      ${p.obs ? `<small>Obs: ${esc(p.obs)}</small><br>`:""}
+      ${p.comanda ? `<small>Obs comanda: ${esc(p.comanda)}</small><br>`:""}
+      ${acao}
+      <button class="b r" data-prio="${p.id}">${p.prioridade?"Tirar prioridade":"Prioridade"}</button>
+    </div>`;
+  el.innerHTML = `<div class="row">${tabs}</div>
+  <div class="cols">
+    <div><h3>Lançados (${lanc.length} a fazer)</h3>${htmlComandas(lanc, p => card(p, `<button class="b" data-mv="${p.id}" data-to="em preparo">Fazer ▶</button>`))}</div>
+    <div><h3>Em andamento (${prep.length})</h3>${htmlComandas(prep, p => card(p, `<button class="b g" data-mv="${p.id}" data-to="pronto">Pronto ✔</button> <button class="b s" data-mv="${p.id}" data-to="lançado">◀ Voltar</button>`))}</div>
+    <div><h3>Prontos (${pron.length})</h3>${htmlComandas(pron, p => card(p, `<button class="b s" data-mv="${p.id}" data-to="em preparo">◀ Voltar</button>`))}</div>
+  </div>`;
+  el.querySelectorAll("[data-est]").forEach(b => b.onclick = () => { kitchenSel = b.dataset.est; render(); });
+  el.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
+    const p = db.pedidos.find(x => x.id === b.dataset.mv); if (!p) return;
+    p.status = b.dataset.to;
+    if (p.status === "pronto") p.avisado = false; // garçom recebe o aviso
+    save();
+  });
+  el.querySelectorAll("[data-prio]").forEach(b => b.onclick = () => {
+    const p = db.pedidos.find(x => x.id === b.dataset.prio); p.prioridade = !p.prioridade; save();
+  });
+}
+
+// ============ INICIALIZAÇÃO ============
+render();
+</script>
+</body>
+</html>
